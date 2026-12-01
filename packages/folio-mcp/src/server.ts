@@ -11,6 +11,16 @@ import {
   type FolioClient,
   type FolioEvent,
 } from "./client.js";
+import {
+  checkReceiptUrl,
+  receiptFromBase64,
+  receiptFromUrl,
+  redactUrl,
+  type ReceiptFile,
+  type UrlFetchOptions,
+} from "./receipt-source.js";
+
+const MAX_CATEGORY_LOOKUPS = 100;
 
 export const SERVER_NAME = "folio-mcp-server";
 export const SERVER_VERSION = "0.1.0";
@@ -118,7 +128,15 @@ async function receiptToolResult(options: {
   return { content };
 }
 
-export function createServer(folio: FolioClient, options: { allowLocalFiles?: boolean } = {}): McpServer {
+export type ServerOptions = {
+  /** false in remote HTTP mode: no reads or writes on the server's own disk. */
+  allowLocalFiles?: boolean;
+  /** Receipt URL fetching policy for folio_upload_attachment. */
+  urlFetch?: UrlFetchOptions & { disabled?: boolean };
+};
+
+export function createServer(folio: FolioClient, options: ServerOptions = {}): McpServer {
+  const urlFetch = options.urlFetch ?? {};
   const server = new McpServer({
     name: SERVER_NAME,
     version: SERVER_VERSION,
@@ -179,11 +197,15 @@ export function createServer(folio: FolioClient, options: { allowLocalFiles?: bo
     {
       title: "Upload Folio receipt",
       description:
-        "Upload a local PDF/PNG/JPEG onto a Folio event. After upload, download it again if you need to read fields. Do not also POST the file to Fiken Innboks.",
+        "Attach a PDF/PNG/JPEG receipt to a Folio event. Give exactly one source: url (an https link the server downloads itself, e.g. a SharePoint/OneDrive download URL or a vendor's invoice PDF link; preferred because the file does not pass through the model), contentBase64 (file bytes, e.g. an Outlook attachment), or path (a file on the server's own disk; local stdio only). Refuses a likely duplicate (same file name and size already on the event) unless allowDuplicate=true. Do not also upload the same file to Fiken Innboks.",
       inputSchema: z.object({
         confirm: z.boolean().optional().describe("Set true only after the user approves the preview."),
         eventId: z.string().describe("Folio event UUID"),
-        path: z.string().describe("Absolute path to a .pdf, .png, or .jpg file on this machine"),
+        url: z.string().optional().describe("https URL of the receipt file. Pre-signed links (SharePoint downloadUrl) work; links that need a login do not."),
+        contentBase64: z.string().optional().describe("Base64 bytes of the receipt (a data: URL prefix is accepted)"),
+        filename: z.string().optional().describe("File name to store in Folio; inferred from the source when omitted"),
+        path: z.string().optional().describe("Absolute path to a .pdf, .png, or .jpg file on the server's machine (local stdio only)"),
+        allowDuplicate: z.boolean().optional().describe("Upload even if the event already has a file with the same name and size"),
       }),
       annotations: {
         readOnlyHint: false,
@@ -194,26 +216,58 @@ export function createServer(folio: FolioClient, options: { allowLocalFiles?: bo
     },
     async (args) => {
       const { confirm, ...input } = args;
-      if (confirm !== true) return jsonResult({ preview: true, tool: "folio_upload_attachment", input, next: "Obtain user approval, then repeat these fields with confirm=true." });
-      const { eventId, path } = input;
-      try {
-        if (options.allowLocalFiles === false) return errorResult(new Error("Local file access is disabled on this server."));
-        const ext = extname(path).toLowerCase();
-        const contentType = MIME_BY_EXT[ext];
-        if (!contentType) {
-          return errorResult(new Error("Upload only .pdf, .png, or .jpg/.jpeg files"));
+      const sources = [input.url, input.contentBase64, input.path].filter((value) => value !== undefined && value !== "");
+      if (sources.length !== 1) return errorResult(new Error("Pass exactly one of url, contentBase64 or path."));
+      if (input.path !== undefined && options.allowLocalFiles === false) return errorResult(new Error("Local file access is disabled on this server. Pass url or contentBase64 instead."));
+      if (input.url !== undefined && urlFetch.disabled) return errorResult(new Error("Receipt URL fetching is disabled on this server. Pass contentBase64 instead."));
+      if (confirm !== true) {
+        try {
+          const preview: Record<string, unknown> = { eventId: input.eventId, filename: input.filename ?? null, allowDuplicate: input.allowDuplicate ?? false };
+          if (input.url !== undefined) {
+            checkReceiptUrl(input.url, urlFetch);
+            preview.url = redactUrl(input.url);
+          } else if (input.contentBase64 !== undefined) {
+            const file = receiptFromBase64(input.contentBase64, input.filename);
+            Object.assign(preview, { contentBase64: `[${file.bytes.byteLength} bytes]`, detectedType: file.contentType, filename: file.filename });
+          } else {
+            preview.path = input.path;
+          }
+          return jsonResult({ preview: true, tool: "folio_upload_attachment", input: preview, next: "Obtain user approval, then repeat the same fields with confirm=true." });
+        } catch (error) {
+          return errorResult(error);
         }
-        const bytes = new Uint8Array(await readFile(path));
-        const uploaded = await folio.uploadAttachment(eventId, {
-          bytes,
-          filename: basename(path),
-          contentType,
-        });
+      }
+      try {
+        let file: ReceiptFile;
+        if (input.url !== undefined) {
+          file = await receiptFromUrl(input.url, input.filename, urlFetch);
+        } else if (input.contentBase64 !== undefined) {
+          file = receiptFromBase64(input.contentBase64, input.filename);
+        } else {
+          const path = input.path!;
+          const contentType = MIME_BY_EXT[extname(path).toLowerCase()];
+          if (!contentType) return errorResult(new Error("Upload only .pdf, .png, or .jpg/.jpeg files"));
+          const bytes = new Uint8Array(await readFile(path));
+          file = { bytes, filename: input.filename ? basename(input.filename) : basename(path), contentType: contentType as ReceiptFile["contentType"] };
+        }
+        if (input.allowDuplicate !== true) {
+          const event = await folio.getEvent(input.eventId);
+          const duplicate = (event.attachments ?? []).find(
+            (attachment) => attachment.fileSize === file.bytes.byteLength && (attachment.filename ?? "").toLowerCase() === file.filename.toLowerCase(),
+          );
+          if (duplicate) {
+            return jsonResult({ eventId: input.eventId, uploaded: false, duplicateOf: duplicate.id, filename: file.filename, reason: "The event already has this file. Pass allowDuplicate=true to upload it again." });
+          }
+        }
+        const uploaded = await folio.uploadAttachment(input.eventId, file);
         return jsonResult({
-          eventId,
+          eventId: input.eventId,
+          uploaded: true,
           attachmentId: uploaded.id,
-          filename: basename(path),
-          bytes: bytes.byteLength,
+          filename: file.filename,
+          contentType: file.contentType,
+          bytes: file.bytes.byteLength,
+          source: input.url !== undefined ? redactUrl(input.url) : input.contentBase64 !== undefined ? "contentBase64" : "path",
         });
       } catch (error) {
         return errorResult(error);
@@ -459,6 +513,68 @@ export function createServer(folio: FolioClient, options: { allowLocalFiles?: bo
     async ({ categoryId }) => {
       try {
         return jsonResult(await folio.getCategory(categoryId));
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "folio_list_categories",
+    {
+      title: "List Folio ledger categories in use",
+      description:
+        "Folio's API cannot list every ledger category, so this collects the categories your events used in a date range (default: last 365 days), with title, accountNumber, VAT and how often each was used. Use it to pick ledgerCategoryId for folio_update_event.",
+      inputSchema: z.object({
+        startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Inclusive start date YYYY-MM-DD; default 365 days ago"),
+        endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Inclusive end date YYYY-MM-DD"),
+      }),
+      annotations: read,
+    },
+    async ({ startDate, endDate }) => {
+      try {
+        const from = startDate ?? new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const { events } = await folio.listEvents({ startDate: from, endDate, includeMerchants: false, includeCards: false });
+        const usage = new Map<string, { count: number; lastUsed?: string }>();
+        for (const event of events) {
+          const id = event.ledgerCategory?.id;
+          if (!id) continue;
+          const entry = usage.get(id) ?? { count: 0 };
+          entry.count += 1;
+          const when = event.transactions?.[0]?.bookingDate ?? event.time;
+          if (when && (!entry.lastUsed || when > entry.lastUsed)) entry.lastUsed = when;
+          usage.set(id, entry);
+        }
+        const ids = [...usage.keys()].slice(0, MAX_CATEGORY_LOOKUPS);
+        const categories: Array<Record<string, unknown>> = [];
+        for (let i = 0; i < ids.length; i += 5) {
+          const batch = ids.slice(i, i + 5);
+          const details = await Promise.all(batch.map((id) => folio.getCategory(id).catch(() => null)));
+          batch.forEach((id, index) => {
+            const category = details[index];
+            categories.push({
+              id,
+              title: category?.title ?? null,
+              accountNumber: category?.accountNumber ?? null,
+              accountName: category?.accountName ?? null,
+              vatCode: category?.vatCode ?? null,
+              vatRate: category?.vatRate ?? null,
+              requiresAttachment: category?.requiresAttachment ?? null,
+              requiresPurpose: category?.requiresPurpose ?? null,
+              usedCount: usage.get(id)?.count ?? 0,
+              lastUsed: usage.get(id)?.lastUsed ?? null,
+            });
+          });
+        }
+        categories.sort((a, b) => Number(b.usedCount) - Number(a.usedCount));
+        return jsonResult({
+          startDate: from,
+          endDate: endDate ?? null,
+          eventsScanned: events.length,
+          count: categories.length,
+          truncated: usage.size > MAX_CATEGORY_LOOKUPS,
+          categories,
+        });
       } catch (error) {
         return errorResult(error);
       }
