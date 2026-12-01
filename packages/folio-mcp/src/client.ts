@@ -136,6 +136,12 @@ export type FolioPaymentDraft = {
 
 export type AttachmentVariant = "original" | "cropped" | "128x128" | "256x256" | "512x512";
 
+/** RFC 6266 header: ASCII fallback plus UTF-8 filename* so names like "Kvittering båt.pdf" survive. */
+export function contentDisposition(filename: string): string {
+  const ascii = filename.normalize("NFKD").replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || "receipt";
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
 export type UploadAttachmentInput = {
   bytes: Uint8Array;
   filename: string;
@@ -263,7 +269,7 @@ export class FolioClient {
       method: "POST",
       headers: {
         "content-type": file.contentType,
-        "content-disposition": `attachment; filename="${file.filename.replace(/"/g, "")}"`,
+        "content-disposition": contentDisposition(file.filename),
       },
       body: file.bytes,
     });

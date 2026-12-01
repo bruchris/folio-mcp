@@ -18,7 +18,8 @@ Typed **client**, **MCP stdio server**, and **CLI**. Pair with [`@bruchris/fiken
 - **Accounts & balances** — list accounts and query balance on a date.
 - **Transactions** — booked transactions in a date range.
 - **Card events** — list/get events; filter incomplete or missing receipts.
-- **Receipts** — upload PDFs/images; **download bytes to the model** (vision / embedded PDF). Folio OCR `extractedText` is returned raw. This package does not parse invoices.
+- **Receipts** — upload PDFs/images from an HTTPS URL (fetched by the server, e.g. a SharePoint/OneDrive download link or a vendor invoice PDF), base64 content (e.g. an Outlook attachment) or a local path (stdio only); duplicate uploads are skipped. **Download bytes to the model** (vision / embedded PDF). Folio OCR `extractedText` is returned raw. This package does not parse invoices.
+- **Ledger categories** — list the categories your events use (Folio has no list endpoint) to pick `ledgerCategoryId`.
 - **Ledger categories** — NS4102-style account number and VAT metadata.
 - **Payment drafts** — create/list/cancel. API-created payments **always stay drafts** until approved in the Folio app.
 - **Stdio and HTTP** — local stdio (API key or `folio login`); remote Streamable HTTP with `MCP_AUTH_TOKEN` ([hosting](https://github.com/bruchris/folio-mcp/blob/main/docs/hosting.md)).
@@ -99,7 +100,7 @@ Add to `claude_desktop_config.json`:
 | `folio_list_events` | Read | Card events; `incomplete`, `missingReceipt`, or `gaps`. |
 | `folio_get_event` | Read | One event, category, attachment metadata, raw OCR text. |
 | `folio_download_attachment` | Read | Receipt bytes for the model (optional write to `destPath`). |
-| `folio_upload_attachment` | Write | Attach a local `.pdf` / `.png` / `.jpg` to an event. |
+| `folio_upload_attachment` | Write | Attach a `.pdf` / `.png` / `.jpg` to an event from `url`, `contentBase64` or a local `path` (stdio only). Skips duplicates unless `allowDuplicate`. |
 | `folio_update_event` | Write | Purpose, note, participants, ledger category. |
 | `folio_complete_event` | Write | Mark complete. |
 | `folio_uncomplete_event` | Write | Mark incomplete. |
@@ -107,6 +108,7 @@ Add to `claude_desktop_config.json`:
 | `folio_get_balance` | Read | Balance for an account on `YYYY-MM-DD`. |
 | `folio_list_transactions` | Read | Booked transactions in a date range. |
 | `folio_get_category` | Read | Category title, account number, VAT. |
+| `folio_list_categories` | Read | Categories used by events in a date range, with usage counts. |
 | `folio_list_payments` | Read | Payment drafts. |
 | `folio_create_payment` | Write | Create a **draft** (in-app approval required). |
 | `folio_cancel_payment` | Write | Delete a draft. |

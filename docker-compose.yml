@@ -11,6 +11,8 @@ services:
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?Set MCP_AUTH_TOKEN}
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       FOLIO_API_KEY: ${FOLIO_API_KEY:-}
+      FOLIO_UPLOAD_URL_ALLOWED_HOSTS: ${FOLIO_UPLOAD_URL_ALLOWED_HOSTS:-}
+      FOLIO_UPLOAD_URL_FETCH: ${FOLIO_UPLOAD_URL_FETCH:-}
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

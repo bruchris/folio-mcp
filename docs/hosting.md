@@ -10,6 +10,8 @@ Docker Compose reads an uncommitted root .env for interpolation and binds port 3
 
 Requests with an Origin header are denied unless that exact origin is in MCP_ALLOWED_ORIGINS. Native clients without Origin still require the bearer token. Wildcards are unsupported. Remote MCP disables filesystem uploads and download destination paths; local stdio retains explicit filesystem operations. Receipt downloads can return bytes to the model.
 
+Remote receipt uploads use `url` or `contentBase64` instead of a path. For `url`, the server downloads the file itself over HTTPS: every redirect is re-checked, the socket refuses loopback, private, link-local and metadata addresses at connect time, bodies are capped at 15 MB and must sniff as PDF, PNG or JPEG. Query strings (pre-signed tokens) are never echoed in tool results. Restrict hosts with `FOLIO_UPLOAD_URL_ALLOWED_HOSTS` (comma separated; a leading dot allows subdomains, e.g. `.sharepoint.com,vercel.com`) or turn URL fetching off with `FOLIO_UPLOAD_URL_FETCH=off`.
+
 ## Owner OAuth mode
 
 Use your registered vendor app and npm run auth:folio; the default redirect is http://localhost:3334/callback. Client secrets and refreshed tokens stay in the owner's local .env; none are distributed in npm.
@@ -21,6 +23,14 @@ docker compose -f docker-compose.yml -f docker-compose.oauth.yml up -d
 ```
 
 Do not mount a shared credential file. Startup refresh persists rotated tokens into the mounted file; do not override it with a stale environment refresh token. Long-running production OAuth needs coordinated refresh/reconnection. Restarting is an owner-testing limitation, not unattended production support.
+
+## Claude custom connector
+
+Add the HTTPS `/mcp` URL as a custom connector with no sign-in and a request header `Authorization: Bearer <MCP_AUTH_TOKEN>`. Scheduled tasks in Claude can then use the connector unattended. API-key mode is the reliable choice for unattended runs.
+
+## Azure Container Apps
+
+Build the image from `deploy/folio.Dockerfile`, push it to a registry the app can pull from, and run one replica with external HTTPS ingress on target port 3000. Set `HOST=0.0.0.0`, `PORT=3000`, and store `FOLIO_API_KEY` and `MCP_AUTH_TOKEN` as Container Apps secrets referenced by environment variables. Keep `minReplicas` at 1 so scheduled runs do not wait on a cold start, and point the health probe at `/healthz`.
 
 ## Operations
 
